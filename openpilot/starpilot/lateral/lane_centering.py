@@ -273,14 +273,15 @@ def _reader_geometry_key(model):
 
 
 class LaneCenteringController:
-  def __init__(self, *, body: BodyDimensions | None = None, body_required: bool = False) -> None:
+  def __init__(self, *, body: BodyDimensions | None = None, body_required: bool = False,
+               line_spacing: float | None = None, min_line_clearance: float | None = None) -> None:
     self._correction = 0.0
     self._position_trim = 0.0
     self._position_age = 0.0
     self._position_clock = 0.0
     self._command_history: deque[tuple[float, float, float]] = deque(maxlen=150)
     self._geometry_cache = None
-    self._tracker = SingleLineTracker()
+    self._tracker = SingleLineTracker(spacing=line_spacing, min_clearance=min_line_clearance)
     self._body = body
     self._body_required = body_required
     self._clearance_observation = None

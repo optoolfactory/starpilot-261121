@@ -2,7 +2,8 @@
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.interfaces import RadarInterfaceBase
-from opendbc.car.chrysler.values import DBC
+from opendbc.car.chrysler.values import CAR, DBC, WK2_2019
+from opendbc.car.chrysler.wk2_radar import RADAR_BUS, Wk2RadarTracker
 
 RADAR_MSGS_C = list(range(0x2c2, 0x2d4+2, 2))  # c_ messages 706,...,724
 RADAR_MSGS_D = list(range(0x2a2, 0x2b4+2, 2))  # d_ messages
@@ -44,6 +45,9 @@ class RadarInterface(RadarInterfaceBase):
     self.rcp = _create_radar_can_parser(CP.carFingerprint)
     self.updated_messages = set()
     self.trigger_msg = LAST_MSG
+    # WK2 2019 alpha long only: raw decode + phantom filter, see wk2_radar.py.
+    self.wk2 = Wk2RadarTracker() if CP.carFingerprint in WK2_2019 and not CP.radarUnavailable else None
+    self.wk2_confirmed = []
 
   def update(self, can_strings):
     if self.rcp is None or self.CP.radarUnavailable:
@@ -51,6 +55,9 @@ class RadarInterface(RadarInterfaceBase):
 
     vls = self.rcp.update(can_strings)
     self.updated_messages.update(vls)
+
+    if self.wk2 is not None:
+      return self._update_wk2(can_strings)
 
     if self.trigger_msg not in self.updated_messages:
       return None
@@ -79,4 +86,37 @@ class RadarInterface(RadarInterfaceBase):
     ret.points = [x for x in self.pts.values() if x.dRel != 0]
 
     self.updated_messages.clear()
+    return ret
+
+  def _update_wk2(self, can_strings):
+    # The radar cycles at 25 Hz (one cycle ends with the last c_ frame) and every cycle feeds
+    # the tracker, but radarTracks is declared as a 20 Hz service. Publish the latest
+    # confirmed tracks every 5th call of the 100 Hz card loop, like RadarInterfaceBase.
+    self.frame += 1
+    for nanos, frames in can_strings:
+      for address, dat, src in frames:
+        if src != RADAR_BUS:
+          continue
+        self.wk2.add_frame(address, dat)
+        if address == self.trigger_msg:
+          self.wk2_confirmed = self.wk2.step(nanos * 1e-9)
+    self.updated_messages.clear()
+
+    if self.frame % 5 != 0:
+      return None
+    ret = structs.RadarData()
+    if not self.rcp.can_valid:
+      ret.errors.canError = True
+      self.wk2.reset()
+      self.wk2_confirmed = []
+      return ret
+    points = []
+    for trk in self.wk2_confirmed:
+      pt = structs.RadarData.RadarPoint()
+      pt.trackId = trk.track_id
+      pt.dRel = trk.meas.d_rel
+      pt.yRel = trk.meas.y_rel
+      pt.vRel = trk.meas.v_rel
+      points.append(pt)
+    ret.points = points
     return ret
